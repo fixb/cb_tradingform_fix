@@ -556,6 +556,30 @@ $("#coneXlsx").addEventListener("change",e=>{
           }));
         }
       }
+      // Optional "Beta" sheet (underlying sensitivity vs parity/equity benchmark)
+      const betaName=wb.SheetNames.find(n=>/b[eê]ta/i.test(n));
+      if(betaName){
+        const bj=XLSX.utils.sheet_to_json(wb.Sheets[betaName],{header:1});
+        const num=v=>{const x=parseFloat(String(v).replace(",","."));return isFinite(x)?x:null;};
+        const b={meta:{},methods:[],metrics:{},retained:null};
+        bj.forEach(rw=>{
+          if(!rw||(rw[0]==null&&rw[1]==null))return;
+          const k=String(rw[0]??"").trim();
+          if(!k&&rw[1]!=null&&rw[2]!=null){b.methods=[String(rw[1]),String(rw[2])];return;}
+          if(/^(série|serie|series)$/i.test(k))b.meta.series=String(rw[1]);
+          else if(/benchmark.*(colonne|column)/i.test(k))b.meta.benchmark=String(rw[1]);
+          else if(/base de rendement|return basis/i.test(k))b.meta.basis=String(rw[1]);
+          else if(/^obs/i.test(k))b.meta.obs=num(rw[1]);
+          else if(/d[ée]but recouvrement|overlap start|start/i.test(k))b.meta.start=xlDate(rw[1]);
+          else if(/fin recouvrement|overlap end|^end/i.test(k))b.meta.end=xlDate(rw[1]);
+          else if(/m[ée]thode s[ée]lectionn|selected method/i.test(k))b.meta.method=String(rw[1]);
+          else if(/lambda|λ/i.test(k))b.meta.lambda=num(rw[1]);
+          else if(/demi-vie|half.?life/i.test(k))b.meta.halflife=num(rw[1]);
+          else if(/beta retenu|retained beta/i.test(k))b.retained=num(rw[1]);
+          else if(/^beta$|alpha|corr[ée]l|^r²$|^r2$/i.test(k))b.metrics[k]=[num(rw[1]),rw[2]!=null?num(rw[2]):null];
+        });
+        if(b.retained!=null||Object.keys(b.metrics).length)d.beta=b;
+      }
       volCone={type:"data",data:d};
       $("#coneImg").value="";
       render();flash("Vol cone loaded from Excel");
@@ -734,6 +758,46 @@ function spotVolMD(){
   return md;
 }
 
+/* ---------- underlying beta vs parity benchmark ---------- */
+const BETA_LABEL={"Beta":"β","Alpha quotidien %":"α daily","Alpha annualisé %":"α annualised","Corrélation":"Correlation","R²":"R²"};
+function betaFmt(k,v){if(v==null)return "—";if(/quotidien|daily/i.test(k))return v.toFixed(3)+"%";if(/alpha|annualis/i.test(k)||/%/.test(k))return v.toFixed(2)+"%";return v.toFixed(2);}
+function betaTable(d){
+  const b=d&&d.beta;if(!b||!Object.keys(b.metrics||{}).length)return "";
+  const m=b.meta||{},methods=b.methods&&b.methods.length?b.methods:["OLS","EWMA"];
+  const order=["Beta","Alpha quotidien %","Alpha annualisé %","Corrélation","R²"];
+  const keys=order.filter(k=>b.metrics[k]).concat(Object.keys(b.metrics).filter(k=>!order.includes(k)));
+  const sel=/ewma/i.test(m.method||"")?1:0,hi=i=>i===sel?";color:var(--amber2);font-weight:600":"";
+  const meta=[];
+  if(m.benchmark)meta.push("vs "+esc(String(m.benchmark)));
+  if(m.basis)meta.push(esc(String(m.basis)));
+  if(m.obs!=null)meta.push(m.obs+" obs");
+  if(m.start&&m.end)meta.push(esc(m.start)+"→"+esc(m.end));
+  if(m.lambda!=null)meta.push("EWMA λ="+m.lambda+(m.halflife!=null?" ("+m.halflife+"j HL)":""));
+  let t=`<table><tr><th></th>${methods.map((mn,i)=>`<th style="text-align:right${hi(i)}">${esc(String(mn))}${i===sel?" ★":""}</th>`).join("")}</tr>`;
+  keys.forEach(k=>{t+=`<tr><td class="k">${esc(BETA_LABEL[k]||k)}</td>${methods.map((_,i)=>`<td style="text-align:right${hi(i)}">${betaFmt(k,(b.metrics[k]||[])[i])}</td>`).join("")}</tr>`;});
+  t+="</table>";
+  const ret=b.retained!=null?`<p style="margin:6px 0 2px">Retained <b style="color:var(--amber2)">β = ${b.retained.toFixed(2)}</b>${m.method?" ("+esc(String(m.method))+")":""}</p>`:"";
+  return `<h4>Underlying beta vs parity benchmark</h4>`
+    +(meta.length?`<p style="color:var(--muted);font-size:11px;margin:0 0 6px">${meta.join(" · ")}</p>`:"")+t+ret;
+}
+function betaMD(d){
+  const b=d&&d.beta;if(!b||!Object.keys(b.metrics||{}).length)return "";
+  const m=b.meta||{},methods=b.methods&&b.methods.length?b.methods:["OLS","EWMA"];
+  const order=["Beta","Alpha quotidien %","Alpha annualisé %","Corrélation","R²"];
+  const keys=order.filter(k=>b.metrics[k]).concat(Object.keys(b.metrics).filter(k=>!order.includes(k)));
+  const meta=[];
+  if(m.benchmark)meta.push("vs "+m.benchmark);
+  if(m.basis)meta.push(m.basis);
+  if(m.obs!=null)meta.push(m.obs+" obs");
+  if(m.start&&m.end)meta.push(m.start+"→"+m.end);
+  if(m.lambda!=null)meta.push("EWMA λ="+m.lambda+(m.halflife!=null?" ("+m.halflife+"j HL)":""));
+  let md="\n**Underlying beta vs parity benchmark**";
+  if(meta.length)md+=" — "+meta.join(" · ");
+  md+=`\n\n| | ${methods.join(" | ")} |\n|${"---|".repeat(methods.length+1)}\n`;
+  keys.forEach(k=>{md+=`| ${BETA_LABEL[k]||k} | ${methods.map((_,i)=>betaFmt(k,(b.metrics[k]||[])[i])).join(" | ")} |\n`;});
+  if(b.retained!=null)md+=`\nRetained **β = ${b.retained.toFixed(2)}**${m.method?" ("+m.method+")":""}\n`;
+  return md;
+}
 function coneBlock(K){
   const note=(K.coneNote||"").trim();
   if(!volCone&&!note)return "";
@@ -741,7 +805,8 @@ function coneBlock(K){
   if(volCone)inner=volCone.type==="data"
     ?coneSVG(volCone.data)+rankTable(volCone.data)+movesTable(volCone.data)
     :`<img src="${volCone.dataUrl}" alt="Vol cone" style="width:100%;border:1px solid var(--line);border-radius:6px">`;
-  return `<h4>Vol cone</h4>${inner}${note?`<p>${esc(note)}</p>`:""}`;
+  const beta=volCone&&volCone.type==="data"?betaTable(volCone.data):"";
+  return `<h4>Vol cone</h4>${inner}${note?`<p>${esc(note)}</p>`:""}${beta}`;
 }
 
 function coneMD(K){
@@ -769,6 +834,7 @@ function coneMD(K){
     }
   }else if(volCone){md+="(vol cone chart attached as image)\n";}
   if(note)md+=note+"\n";
+  if(volCone&&volCone.type==="data")md+=betaMD(volCone.data);
   return md;
 }
 
