@@ -368,6 +368,8 @@ function collect(){
   $$(".catrow").forEach(r=>s.cats.push({name:r.querySelector(".c-name").value,time:r.querySelector(".c-time").value,dir:r.querySelector(".c-dir").value,imp:r.querySelector(".c-imp").value}));
   s.volCone=volCone;
   s.pricerCharts=pricerCharts;
+  s.pricerER=pricerER;
+  s.pricerERCharts=pricerERCharts;
   s.anrData=anrData;
   s.faData=faData;
   s.capData=capData;
@@ -446,7 +448,8 @@ function render(){
   ${kv([["Entry / limit",K.entry],["Add level",K.add],["Stop / review trigger",K.stop],["Hedge ratio & rebalancing bands",K.hedge],["Exit",K.exit]])}
   <h4>Key risks to thesis</h4>
   ${risks.length?`<table>${risks.map((r,i)=>`<tr><td class="k">${i+1}</td><td>${esc(r)}</td></tr>`).join("")}</table>`:'<p class="empty">—</p>'}
-  <div class="reco"><b>Recommendation:</b> ${dash(K.reco)} &nbsp;·&nbsp; <b>Conviction:</b> ${dash(K.conviction)}</div>`;
+  <div class="reco"><b>Recommendation:</b> ${dash(K.reco)} &nbsp;·&nbsp; <b>Conviction:</b> ${dash(K.conviction)}</div>
+  ${expectedReturnBlock()}`;
 }
 
 /* ---------- vol cone ---------- */
@@ -937,7 +940,9 @@ function applyRef(idx){
 }
 
 /* ---------- cb_pricer JSON loader ---------- */
-let pricerCharts=null;
+let pricerCharts=null;        // price-decomposition / greeks / takeover PNGs (section 1)
+let pricerER=null;            // outputs.expectedReturn block (section 5)
+let pricerERCharts=null;      // {sensitivity, monteCarlo} PNGs (section 5)
 
 $("#pricerFile").addEventListener("change",e=>{
   const fl=e.target.files[0];if(!fl)return;
@@ -945,7 +950,7 @@ $("#pricerFile").addEventListener("change",e=>{
   r.onload=()=>{try{applyPricer(JSON.parse(r.result));}catch(err){flash("Could not parse this JSON");}};
   r.readAsText(fl);
 });
-function clearPricerCharts(){pricerCharts=null;render();}
+function clearPricerCharts(){pricerCharts=null;pricerER=null;pricerERCharts=null;render();}
 function addY(baseIso,y){const d=baseIso?new Date(baseIso):new Date();d.setDate(d.getDate()+Math.round(y*365.25));return d.toISOString().slice(0,10);}
 
 function applyPricer(j){
@@ -1020,7 +1025,21 @@ function applyPricer(j){
       }
     });
   }
-  if(j.charts&&(j.charts.priceDecomposition||j.charts.greeks||j.charts.takeover))pricerCharts=j.charts;
+  // ── Expected return (cb_pricer, outputs.expectedReturn) → new section 5
+  pricerER=o.expectedReturn||null;
+  if(pricerER)filled++;
+  // Charts: keep price/greeks/takeover for section 1, route the two ER charts to section 5
+  if(j.charts){
+    const c=j.charts;
+    if(c.priceDecomposition||c.greeks||c.takeover){
+      pricerCharts={};
+      if(c.priceDecomposition)pricerCharts.priceDecomposition=c.priceDecomposition;
+      if(c.greeks)pricerCharts.greeks=c.greeks;
+      if(c.takeover)pricerCharts.takeover=c.takeover;
+    }
+    if(c.expectedReturnSensitivity||c.expectedReturnMonteCarlo)
+      pricerERCharts={sensitivity:c.expectedReturnSensitivity||null,monteCarlo:c.expectedReturnMonteCarlo||null};
+  }
   render();
   flash(filled+" fields loaded from cb_pricer — "+(m.isin||m.name||""));
 }
@@ -1030,6 +1049,102 @@ function pricerBlock(){
   const labels={priceDecomposition:"Price decomposition",greeks:"Greeks profile",takeover:"Takeover scenario"};
   return `<h4>Pricer analytics (cb_pricer)</h4>`+Object.entries(pricerCharts).filter(([k,v])=>v)
     .map(([k,v])=>`<img src="${v}" alt="${labels[k]||k}" title="${labels[k]||k}" style="width:100%;border:1px solid var(--line);border-radius:6px;margin:4px 0 10px">`).join("");
+}
+
+/* ---------- expected return — delta-hedged carry (cb_pricer, section 5) ---------- */
+// Signed number, green (good) / red (bad) by sign, matching rc-cheap / rc-rich.
+function erSgn(v,d){return v!=null&&isFinite(v)?(v>=0?"+":"")+(+v).toFixed(d):null;}
+function erCls(v){return v>1e-9?"rc-cheap":(v<-1e-9?"rc-rich":"");}
+function erImg(src,alt){return `<img src="${src}" alt="${alt}" title="${alt}" style="width:100%;border:1px solid var(--line);border-radius:6px;margin:4px 0 10px">`;}
+
+function expectedReturnBlock(){
+  if(!pricerER&&!pricerERCharts)return "";
+  let html=`<h3 class="page-break">5 · Expected return — delta-hedged carry</h3>`;
+  const a=pricerER&&pricerER.analytic, inp=(pricerER&&pricerER.inputs)||{}, mc=pricerER&&pricerER.monteCarlo;
+
+  if(a){
+    const cb=a.cb, cap=a.capital;
+    const pc=v=>cb?v/cb*100:null, pk=v=>cap?v/cap*100:null;
+    const marg=inp.margin!=null?inp.margin.toFixed(0):"?";
+    // headline
+    const head=[
+      ["σF (forward vol)", inp.forwardVol_pct!=null?inp.forwardVol_pct.toFixed(1)+"%":"—"],
+      ["Horizon", a.horizon_years!=null?a.horizon_years.toFixed(2)+"y":"—"],
+      ["Total P&L", erSgn(a.total,3)+" pts · "+erSgn(a.total_pct_cb,1)+"% CB"],
+      ["Return on capital", a.returnOnCapital_pct!=null?erSgn(a.returnOnCapital_pct,1)+"% @ "+marg+"% margin":"—"],
+      ["Breakeven vol", a.breakevenVol_pct!=null?a.breakevenVol_pct.toFixed(1)+"%":"no BE < 300%"]
+    ];
+    html+=`<p style="font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:var(--muted);margin:2px 0 12px;line-height:1.7">`
+      +head.map(([l,v])=>`${l} <b style="color:var(--amber)">${esc(v)}</b>`).join(" &nbsp;·&nbsp; ")+`</p>`;
+    // decomposition table
+    const rows=[
+      ["Floor carry net of funding",a.floorCarry],
+      ["Option-premium funding",a.optionFunding],
+      ["Stock borrow fee",a.borrowFee],
+      ["Gamma net of theta",a.gammaNetTheta],
+      ["Hedging costs (Leland)",a.hedgingCost],
+      ["Vega repricing",a.vegaRepricing],
+      ["Expected credit loss",a.creditExpectedLoss]
+    ];
+    const cell=(v,txt,c)=>`<td style="text-align:right" class="${c}">${txt!=null?txt:"—"}</td>`;
+    html+=`<h4>P&amp;L decomposition — hedged at σ<sub>I</sub>, over the horizon</h4>`
+      +`<table><tr><th>Component</th><th style="text-align:right">pts</th><th style="text-align:right">% of CB</th><th style="text-align:right">% of capital</th></tr>`
+      +rows.map(([n,v])=>{const c=erCls(v);return `<tr><td class="k">${n}</td>`
+        +cell(v,erSgn(v,3),c)+cell(v,erSgn(pc(v),2)!=null?erSgn(pc(v),2)+"%":null,c)
+        +cell(v,erSgn(pk(v),1)!=null?erSgn(pk(v),1)+"%":null,c)+`</tr>`;}).join("")
+      +`<tr style="font-weight:600"><td class="k" style="color:var(--amber2)">Total expected P&amp;L</td>`
+      +`<td style="text-align:right;border-top:1px solid var(--line)">${erSgn(a.total,3)}</td>`
+      +`<td style="text-align:right;border-top:1px solid var(--line)">${erSgn(a.total_pct_cb,2)}%</td>`
+      +`<td style="text-align:right;border-top:1px solid var(--line)">${erSgn(a.returnOnCapital_pct,1)}%</td></tr>`
+      +`</table>`
+      +`<p style="font-size:11px;color:var(--muted);margin:4px 0 12px">CB ${cb!=null?cb.toFixed(2):"—"} · capital ${cap!=null?cap.toFixed(2):"—"} (${marg}% margin)`
+      +(inp.w!=null?` · σF = σI + ${inp.w}%·(σR − σI)`:"")+`</p>`;
+  }
+
+  if(mc){
+    const cb=mc.cb;
+    const pcb=v=>cb&&v!=null&&isFinite(v)?" ("+erSgn(v/cb*100,1)+"% CB)":"";
+    const col=(v,txt)=>`<span class="${erCls(v)}">${txt}</span>`;
+    html+=`<h4>Monte Carlo — ${mc.paths?mc.paths.toLocaleString():"?"} paths × ${mc.steps||"?"} daily steps</h4>`
+      +kv([
+        ["Mean P&L",col(mc.mean,erSgn(mc.mean,2)+" pts"+pcb(mc.mean)),true],
+        ["Std dev",mc.std!=null?mc.std.toFixed(2)+" pts":"—"],
+        ["P5 / P50 / P95",[mc.p5,mc.p50,mc.p95].map(v=>erSgn(v,1)).join(" / ")+" pts"],
+        ["Prob. of loss",mc.pLoss!=null?col(-1,(mc.pLoss*100).toFixed(1)+"%"):"—",true],
+        ["Expected shortfall (5%)",col(mc.es5,erSgn(mc.es5,2)+" pts"+pcb(mc.es5)),true],
+        ["Called / default",[mc.calledPct,mc.defaultPct].map(v=>v!=null?v.toFixed(2)+"%":"—").join(" / ")]
+      ]);
+  }
+
+  if(pricerERCharts){
+    if(pricerERCharts.sensitivity)html+=erImg(pricerERCharts.sensitivity,"Expected return vs forward vol");
+    if(pricerERCharts.monteCarlo)html+=erImg(pricerERCharts.monteCarlo,"Monte Carlo P&L distribution");
+  }
+  return html;
+}
+
+/* markdown for the expected-return section */
+function expectedReturnMD(){
+  if(!pricerER)return "";
+  const a=pricerER.analytic||{}, inp=pricerER.inputs||{}, mc=pricerER.monteCarlo;
+  const cb=a.cb, cap=a.capital;
+  const pc=v=>cb?v/cb*100:null, pk=v=>cap?v/cap*100:null;
+  const n=(v,d)=>v!=null&&isFinite(v)?(v>=0?"+":"")+(+v).toFixed(d):"[•]";
+  let md="\n## 5. EXPECTED RETURN — delta-hedged carry\n";
+  md+=`\n_σF ${inp.forwardVol_pct!=null?inp.forwardVol_pct.toFixed(1):"[•]"}% · horizon ${a.horizon_years!=null?a.horizon_years.toFixed(2):"[•]"}y · CB ${cb!=null?cb.toFixed(2):"[•]"} · capital ${cap!=null?cap.toFixed(2):"[•]"} (${inp.margin!=null?inp.margin.toFixed(0):"?"}% margin)_\n`;
+  md+="\n### 5.1 P&L decomposition (pts / % CB / % capital)\n\n| Component | pts | % CB | % cap |\n|---|---|---|---|\n";
+  [["Floor carry net of funding",a.floorCarry],["Option-premium funding",a.optionFunding],["Stock borrow fee",a.borrowFee],["Gamma net of theta",a.gammaNetTheta],["Hedging costs (Leland)",a.hedgingCost],["Vega repricing",a.vegaRepricing],["Expected credit loss",a.creditExpectedLoss]]
+    .forEach(([l,v])=>md+=`| ${l} | ${n(v,3)} | ${n(pc(v),2)}% | ${n(pk(v),1)}% |\n`);
+  md+=`| **Total expected P&L** | **${n(a.total,3)}** | **${n(a.total_pct_cb,2)}%** | **${n(a.returnOnCapital_pct,1)}%** |\n`;
+  if(a.breakevenVol_pct!=null)md+=`\n_Breakeven forward vol: ${a.breakevenVol_pct.toFixed(1)}%_\n`;
+  if(mc){
+    const pcb=v=>cb?n(v/cb*100,1)+"%":"[•]";
+    md+=`\n### 5.2 Monte Carlo (${mc.paths?mc.paths.toLocaleString():"?"} paths × ${mc.steps||"?"} steps)\n`;
+    md+=`- Mean ${n(mc.mean,2)} pts (${pcb(mc.mean)} CB) · std ${mc.std!=null?mc.std.toFixed(2):"[•]"} pts\n`;
+    md+=`- P5 / P50 / P95: ${n(mc.p5,1)} / ${n(mc.p50,1)} / ${n(mc.p95,1)} pts\n`;
+    md+=`- Prob. loss ${mc.pLoss!=null?(mc.pLoss*100).toFixed(1):"[•]"}% · ES5% ${n(mc.es5,2)} pts · called ${mc.calledPct!=null?mc.calledPct.toFixed(2):"[•]"}% · default ${mc.defaultPct!=null?mc.defaultPct.toFixed(2):"[•]"}%\n`;
+  }
+  return md;
 }
 
 /* ---------- pricing comparison ---------- */
@@ -1530,7 +1645,7 @@ ${downsideMD()}${spotVolMD()}
 - Key risks: ${risks.map((r,i)=>`${i+1}. ${r}`).join(" ")||"[•]"}
 
 **Recommendation:** ${mdv(K.reco)} | **Conviction:** ${mdv(K.conviction)}
-`;}
+${expectedReturnMD()}`;}
 
 function copyMD(){
   const t=toMD();
@@ -1565,6 +1680,8 @@ $("#fileIn").addEventListener("change",e=>{
     $("#catrows").innerHTML="";(s.cats||[]).forEach(c=>addCat(c));
     volCone=s.volCone||null;
     pricerCharts=s.pricerCharts||null;
+    pricerER=s.pricerER||null;
+    pricerERCharts=s.pricerERCharts||null;
     anrData=s.anrData||null;
     faData=s.faData||null;
     capData=s.capData||null;
